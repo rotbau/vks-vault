@@ -2,14 +2,14 @@
 
 This repository contains a proof-of-concept installation of HashiCorp Vault on VMware vSphere Kubernetes Service (VKS). This repository leverages Helm to install Vault.
 
-This installation uses self-signed certificates for internal Raft communication and Vault connections, and it is not intended as an enterprise ready installation. While the `example-values.yaml` file does adhere to security best practices, it is not intended for a production installation, and you should follow the official HashiCorp Vault documentation.
+This installation uses self-signed certificates for internal Raft communication and Vault connections, and it is not intended as an enterprise ready installation. While the `raft-values.yaml` file does adhere to security best practices, it is not intended for a production installation, and you should follow the official HashiCorp Vault documentation.
 
 This documentation and all accompanying code, scripts, and manifests are provided **"AS IS" WITHOUT WARRANTY OF ANY KIND**, either expressed or implied, including but not limited to the implied warranties of merchantability, fitness for a particular purpose, or non-infringement. The entire risk as to the quality, execution, and performance of these steps is borne entirely by you. In no event shall the authors be liable for any damages, system failures, data loss, or production outages resulting from the use of this guide. Use these materials at your own discretion.
 
 ## Test Environment
-- vSphere 9.1.0 (Should work on 8.0u3i or later)
-- VKS 3.7 (Should work on most VKS versions)
-- Kubernetes 1.36.1 (refer to Vault documentation for supported versions)
+- vSphere 9.1.1 (Should work on 8.0u3i or later)
+- VKS 3.8 (Should work on any supported VKS version)
+- Kubernetes 1.36.4 (refer to Vault documentation for supported versions)
 - Cert-Manager 1.21.1
 - Antrea CNI
 - Self-Signed cluster-issuer and certificate for internal Vault communication and Web UI
@@ -21,8 +21,8 @@ This documentation and all accompanying code, scripts, and manifests are provide
 | `01-example-vks-cluster.yaml` | Example VKS cluster manifest with Cert-Manager addon | Optional |
 | `02-vault-namespace.yaml` | Creates the `vault` namespace | Yes |
 | `03-vault-self-signed-issuer.yaml` | cert-manager ClusterIssuer for internal Raft TLS | Yes |
-| `04-vault-agent-test.yaml` | Test application for validate secret injection | Optional |
-| `example-values.yaml` | Custom Helm values for Vault HA cluster | Yes |
+| `04-devwebapp.yaml` | Test application for secret injection validation | Optional |
+| `raft-values.yaml` | Custom Helm values for Vault HA cluster | Yes |
 
 ## Prerequisites
 
@@ -33,14 +33,15 @@ This documentation and all accompanying code, scripts, and manifests are provide
 
 ### Step 1: Create VKS Cluster 
 
-We've provided an example VKS cluster manifest with the cert-manager addon.  You can choose to use this for testing or create your own and add cert-manager.
+I've provided an example VKS cluster manifest with the cert-manager addon.  You can choose to use this for testing or create your own and add cert-manager.
 ```bash
 kubectl apply -f 01-example-vks-cluster.yaml
 ```
 
 ### Step 2: Create Vault Namespace
 
-Create the namespace for the vault install.  Label for the correct pod security admission (PSA) if required.
+Create the namespace for the vault install.  Includes required L
+label for the default pod security admission (PSA) which is enabled by default.
 
 ```bash
 kubectl apply -f 02-vault-namespace.yaml
@@ -51,30 +52,121 @@ kubectl apply -f 02-vault-namespace.yaml
 Apply the self-signed cluster issuer/secret for internal HA communication (requires SANs) and external Load Balancer
 
 ```bash
-kubectl apply -f 04-vault-self-signed-issuer.yaml
+kubectl apply -f 03-vault-self-signed-issuer.yaml
 ```
 
 ### Step 4: Add Helm Repository
 
-Add the Hashicorp helm repository and verify latest version. 
+Add the Hashicorp helm repository and verify available versions. 
 
 ```bash
 helm repo add hashicorp https://helm.releases.hashicorp.com
-helm search repo hashicorp/vault
-
-NAME                                    CHART VERSION   APP VERSION     DESCRIPTION
-hashicorp/vault                         0.34.1          2.0.4           Official HashiCorp Vault Chart
 ```
-### Step 5: Adjust Helm Values and Install Vault
+```bash
+helm search repo hashicorp/vault --versions
 
-An example HA-based `example-values.yaml` file with appropriate hardening and configuration is provided. Consult the Vault documentation for specific configuration options.  Based on the output of the `helm search` command, update the `example-values.yaml` with the correct app version to match the chart version you are installiing.
-
-```
-helm install vault hashicorp/vault --version 0.34.1 --values example-values.yaml --namespace vault
+NAME                       CHART          VERSION   APP VERSION     DESCRIPTION
+hashicorp/vault            0.35.0         2.2.2                     Official HashiCorp Vault Chart
+hashicorp/vault            0.34.1         2.0.4                     Official HashiCorp Vault Chart
+hashicorp/vault            0.34.0         2.0.3                     Official HashiCorp Vault Chart
+hashicorp/vault            0.33.0         2.0.2                     Official HashiCorp Vault Chart
 ```
 
-**Note:** Immediately after installing, if you check `kubectl get po -n vault`, the Vault pods will show as `0/1 READY`. This is expected behavior; they will fail their readiness probes until they are initialized and unsealed in the next section.
+### Step 5: Install Vault using Vault Helm Chart
+You have the option of deploying a vault for testing using either the default (standalone) or raft (high availability) architecture.  Select the desired method from the options below.
 
+#### Option 1 Default (standalone) mode with file storage backend on single pod
+
+1. Install the latest version of the Vault Helm using the default configuration and enabling the web UI and loadbalancer
+```bash
+helm install vault hashicorp/vault --namespace vault \
+ --set='ui.enabled=true' \
+ --set='ui.serviceType=LoadBalancer'
+```
+The Vault pod and Vault Agent Injector pod are deployed in the vault namespace.
+
+2. Get pods in the `vault` namespace
+```bash
+kubectl get pods  -n vault
+
+NAME                                  READY   STATUS    RESTARTS   AGE
+vault-0                               0/1     Running   0          16m
+vault-agent-injector-c47f7d4d-n5wbm   1/1     Running   0          16m
+```
+>[!Note]
+> The vault-0 pod deployed runs a Vault server and reports that it is Running but that it is not ready (0/1). This is because the status check defined in a readinessProbe returns a non-zero exit code.]
+
+The `vault-agent-injector` pod deployed is a Kubernetes Mutation Webhook Controller. The controller intercepts pod events and applies mutations to the pod if specific annotations exist within the request.
+
+3. Retrieve the status of the Vault on vault-0 pod
+```
+kubectl exec vault-0 -n vault -- vault status
+Key                       Value
+---                       -----
+Seal Type                 shamir
+Initialized               false
+Sealed                    true
+Total Shares              0
+Threshold                 0
+Unseal Progress           0/0
+Unseal Nonce              n/a
+Version                   2.2.2
+Build Date                2026-11-11T13:53:02Z
+Storage Type              file
+HA Enabled           false
+command terminated with exit code 2
+```
+
+#### Option 2 - Raft (HA) Example
+
+An example RAFT (HA) values file `raft-values.yaml` with appropriate hardening and configuration is provided. Consult the Vault documentation for specific configuration options.  
+
+>[!Note]
+>Based on the output of the `helm search` command, update your `raft-values.yaml` with the correct app version to match the chart version you are installiing.  We are using chart 0.35.0 which correlates to version 2.2.2.
+
+>[!Note]
+>At minimum you must change all instances of the `<your-storage-class-name>` to the storageclass for your cluster in `raft-values.yaml` before running helm install.  If you changed the value for `vault.example.com` in step 2, update all instances  in your `raft-values.yaml` to match the value you set in step 2.  No further changes are required.
+
+1. Install Vault Raft with raft-values.yaml helm values file
+```
+helm install vault hashicorp/vault --version 0.35.0 --values raft-values.yaml --namespace vault
+```
+The Vault pods, Vault Agent Injector pods are deployed in the vault namespace.
+
+2. Get all the pods in the vault namespace
+```
+kubectl get pods -n vault
+
+NAME                                  READY   STATUS    RESTARTS   AGE
+vault-0                               0/1     Running   0          23m
+vault-1                               0/1     Running   0          23m
+vault-2                               0/1     Running   0          23m
+vault-agent-injector-c47f7d4d-n5wbm   1/1     Running   0          23m
+```
+
+>[!Note] 
+>Immediately after installing, if you check `kubectl get po -n vault`, the Vault pods will show as `0/1 READY`. This is expected behavior; they will fail their readiness probes until they are initialized and unsealed in the next section.
+
+3. Retrieve the status of Vault on the vault-0 pod
+```
+kubectl exec vault-0 -n vault -- vault status
+
+Key                                Value
+---                                -----
+Seal Type                          shamir
+Initialized                        false
+Sealed                             true
+Total Shares                       0
+Threshold                          0
+Unseal Progress                    0/0
+Unseal Nonce                       n/a
+Version                            2.2.2
+Build Date                         2026-11-11T13:53:02Z
+Storage Type                       raft
+Removed From Cluster               false
+HA Enabled                         true
+command terminated with exit code 2
+```
 ### Step 6: Create DNS record to match vault-ui service External-IP
 
 ```
