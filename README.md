@@ -31,37 +31,35 @@ This documentation and all accompanying code, scripts, and manifests are provide
 
 ## Installation
 
-### Step 1: Create VKS Cluster 
+### Create VKS Cluster 
 
-I've provided an example VKS cluster manifest with the cert-manager addon.  You can choose to use this for testing or create your own and add cert-manager.
+An example VKS cluster manifest is provided in the repository with the cert-manager addon.  You can choose to use this for testing or create your own and add cert-manager.
+
+1. Create VKS cluster with cert-manager addon. (optional)
 ```bash
 kubectl apply -f 01-example-vks-cluster.yaml
 ```
 
-### Step 2: Create Vault Namespace
+### Create Vault Namespace
 
-Create the namespace for the vault install.  Includes required L
+1. Create the namespace for the vault install.  Includes required L
 label for the default pod security admission (PSA) which is enabled by default.
 
 ```bash
 kubectl apply -f 02-vault-namespace.yaml
 ```
 
-### Step 3: Configure TLS Issuers
+### Add Helm Repository
 
-Apply the self-signed cluster issuer/secret for internal HA communication (requires SANs) and external Load Balancer
-
-```bash
-kubectl apply -f 03-vault-self-signed-issuer.yaml
-```
-
-### Step 4: Add Helm Repository
-
-Add the Hashicorp helm repository and verify available versions. 
+1. Add the Hashicorp helm repository and update. 
 
 ```bash
 helm repo add hashicorp https://helm.releases.hashicorp.com
+helm repo update
 ```
+
+2. View available versions
+
 ```bash
 helm search repo hashicorp/vault --versions
 
@@ -72,12 +70,13 @@ hashicorp/vault            0.34.0         2.0.3                     Official Has
 hashicorp/vault            0.33.0         2.0.2                     Official HashiCorp Vault Chart
 ```
 
-### Step 5: Install Vault using Vault Helm Chart
+### Install Vault using Vault Helm Chart
 You have the option of deploying a vault for testing using either the default (standalone) or raft (high availability) architecture.  Select the desired method from the options below.
 
-#### Option 1 Default (standalone) mode with file storage backend on single pod
+#### Option 1 - Default (standalone) mode with file storage backend on single pod
 
-1. Install the latest version of the Vault Helm using the default configuration and enabling the web UI and loadbalancer
+1. Install the latest version of the Vault Helm using the default configuration and enabling the web UI and loadbalancer.
+
 ```bash
 helm install vault hashicorp/vault --namespace vault \
  --set='ui.enabled=true' \
@@ -85,7 +84,7 @@ helm install vault hashicorp/vault --namespace vault \
 ```
 The Vault pod and Vault Agent Injector pod are deployed in the vault namespace.
 
-2. Get pods in the `vault` namespace
+2. Get pods in the `vault` namespace.
 ```bash
 kubectl get pods  -n vault
 
@@ -93,12 +92,14 @@ NAME                                  READY   STATUS    RESTARTS   AGE
 vault-0                               0/1     Running   0          16m
 vault-agent-injector-c47f7d4d-n5wbm   1/1     Running   0          16m
 ```
+
 >[!Note]
 > The vault-0 pod deployed runs a Vault server and reports that it is Running but that it is not ready (0/1). This is because the status check defined in a readinessProbe returns a non-zero exit code.]
 
 The `vault-agent-injector` pod deployed is a Kubernetes Mutation Webhook Controller. The controller intercepts pod events and applies mutations to the pod if specific annotations exist within the request.
 
-3. Retrieve the status of the Vault on vault-0 pod
+3. Retrieve the status of the Vault on vault-0 pod.
+
 ```
 kubectl exec vault-0 -n vault -- vault status
 Key                       Value
@@ -124,16 +125,30 @@ An example RAFT (HA) values file `raft-values.yaml` with appropriate hardening a
 >[!Note]
 >Based on the output of the `helm search` command, update your `raft-values.yaml` with the correct app version to match the chart version you are installiing.  We are using chart 0.35.0 which correlates to version 2.2.2.
 
->[!Note]
->At minimum you must change all instances of the `<your-storage-class-name>` to the storageclass for your cluster in `raft-values.yaml` before running helm install.  If you changed the value for `vault.example.com` in step 2, update all instances  in your `raft-values.yaml` to match the value you set in step 2.  No further changes are required.
+1. Create self-signed TLS issuer and secret for internal RAFT communication and external LB.
 
-1. Install Vault Raft with raft-values.yaml helm values file
+```bash
+kubectl apply -f 03-vault-self-signed-issuer.yaml
 ```
+
+>[!Note]
+> For testing you can use the default values in `03-vault-self-signed-issuer.yaml`. But if desired, change the `vault.example.com` value in the `dnsNames` section to the FQDN you wish to use for the vault UI.
+
+2. Adjust `raft-values.yaml` helm values file.
+- Update the server.image.tag: "2.2.2" to match the desired chart version you will install.
+- Replace all instances of `<your-storage-class-name>` with the correct storageclass for your cluster.
+- If you changed the `vault.example.com` FQDN in step 1, change all instances to match.
+
+3. Install Vault Raft with raft-values.yaml helm values file.
+
+```bash
 helm install vault hashicorp/vault --version 0.35.0 --values raft-values.yaml --namespace vault
 ```
+
 The Vault pods, Vault Agent Injector pods are deployed in the vault namespace.
 
-2. Get all the pods in the vault namespace
+4. Get all the pods in the vault namespace.
+
 ```
 kubectl get pods -n vault
 
@@ -147,7 +162,8 @@ vault-agent-injector-c47f7d4d-n5wbm   1/1     Running   0          23m
 >[!Note] 
 >Immediately after installing, if you check `kubectl get po -n vault`, the Vault pods will show as `0/1 READY`. This is expected behavior; they will fail their readiness probes until they are initialized and unsealed in the next section.
 
-3. Retrieve the status of Vault on the vault-0 pod
+5. Retrieve the status of Vault on the vault-0 pod.
+
 ```
 kubectl exec vault-0 -n vault -- vault status
 
@@ -167,102 +183,72 @@ Removed From Cluster               false
 HA Enabled                         true
 command terminated with exit code 2
 ```
-### Step 6: Create DNS record to match vault-ui service External-IP
 
-```
-k get svc vault-ui -n vault
+## Initialization and Unsealing Vault
 
-NAME                       TYPE           CLUSTER-IP       EXTERNAL-IP      PORT(S)             AGE
-vault-ui                   LoadBalancer   10.98.221.73     192.168.150.19   8200:31087/TCP      10m
-```
+### Initialize Vault-0
 
-## Initialization & Unsealing
-
-### Step 1: Initialize Vault-0
-
-Use Vault CLI to Initialize Vault
+1. Use Vault CLI to Initialize Vault.
 
 ```bash
 # We need to supply the certificate since we used a self-signed cert
-kubectl exec -i vault-0 -n vault -- vault operator init \
-  -format=json > vault-keys.json
-
-# Secure vault-keys.json  
-chmod 600 vault-keys.json
+kubectl exec -i vault-0 -n vault -- vault operator init -key-shares=1 -key-threshold=1 -format=json > vault-keys.json
 ```
+>[!Note]
+>In testing we are using --key-shares=1 and --key-threshold=1.  By default, if you omit these parameters, Vault will use --key-shares=5  and --key-threshold=3 which is more secure.
 
-**IMPORTANT:** Securely store vault-keys.json file which contains the unseal keys and root_token. If you lose these, you will lose access to Vault.
+>[!IMPORTANT]
+>Securely store vault-keys.json file which contains the unseal keys and root_token. If you lose these, you will lose access to Vault.
 
-### Step 2: Unseal Raft Nodes
+### Unseal Raft Nodes
 
-You must unseal each node in the HA cluster using 3 of the 5 generated keys.  Use the Vault CLI to Unseal all Pods.
+1. You must unseal each node in the HA cluster using 1 unseal_keys_64 keys.  Use the Vault CLI to Unseal all Vault Pods.
 
 #### Vault-0 (Active Leader)
 
 ```bash
 kubectl exec -i vault-0 -n vault -- vault operator unseal $(jq -r '.unseal_keys_b64[0]' vault-keys.json)
-kubectl exec -i vault-0 -n vault -- vault operator unseal $(jq -r '.unseal_keys_b64[1]' vault-keys.json)
-kubectl exec -i vault-0 -n vault -- vault operator unseal $(jq -r '.unseal_keys_b64[2]' vault-keys.json)
 ```
-Expected Output after Final Unseal
-
 ```text
+#Expected Output after Final Unseal
+
+Key                     Value
+---                     -----
 Seal Type               shamir
-Initialized             true                  <---- Initialized True
-Sealed                  false                 <---- Sealed False
-Total Shares            5
-Threshold               3
-Version                 2.0.3
-Build Date              2026-06-17T12:39:45Z
+Initialized             true
+Sealed                  false
+Total Shares            1
+Threshold               1
+Version                 2.2.2
+Build Date              2026-11-11T13:53:02Z
 Storage Type            raft
 Cluster Name            vault-raft01
-Cluster ID              f11790eb-9494-b956-7acf-d73279fde946
+Cluster ID              44e85d0c-a34c-1d5f-fe2c-487e6992e80d
 Removed From Cluster    false
-HA Enabled              true                                    <---- HA Enabled
-HA Cluster              https://vault-0.vault-internal:8201     <---- HA Leader is Vault-0
+HA Enabled              true
+HA Cluster              https://vault-0.vault-internal:8201
 HA Mode                 active
-Active Since            2026-09-30T22:33:59.36880955Z
+Active Since            2026-12-03T15:58:19.002408721Z
 Raft Committed Index    38
 Raft Applied Index      38
 ```
-**Note:** Occasionaly I'd notice the Sealed field didn't show false after the final unseal command; so I reran the same command again which then showed unsealed.
 
-#### Vault-1 (Standby)
+#### Raft Install Only: Unseal vault-1 and vault-2 pods
 
 ```bash
 kubectl exec -i vault-1 -n vault -- vault operator unseal $(jq -r '.unseal_keys_b64[0]' vault-keys.json)
-kubectl exec -i vault-1 -n vault -- vault operator unseal $(jq -r '.unseal_keys_b64[1]' vault-keys.json)
-kubectl exec -i vault-1 -n vault -- vault operator unseal $(jq -r '.unseal_keys_b64[2]' vault-keys.json)
-```
-Expected Output after Final Unseal (truncated)
-```text
-Seal Type               shamir
-Initialized             true                  <---- Initialized True
-Sealed                  false                 <---- Sealed False
-...
-
-**Note:** Occasionaly I'd notice the Sealed field didn't show false so I reran the command.
-```
-
-#### Vault-2 (Standby)
-
-```bash
 kubectl exec -i vault-2 -n vault -- vault operator unseal $(jq -r '.unseal_keys_b64[0]' vault-keys.json)
-kubectl exec -i vault-2 -n vault -- vault operator unseal $(jq -r '.unseal_keys_b64[1]' vault-keys.json)
-kubectl exec -i vault-2 -n vault -- vault operator unseal $(jq -r '.unseal_keys_b64[2]' vault-keys.json)
 ```
-
-Expected Output after Final Unseal (truncated)
+Expected Output for vault-1 and vault-2 (truncated)
 ```text
 Seal Type               shamir
 Initialized             true                  <---- Initialized True
 Sealed                  false                 <---- Sealed False
-...
 ```
 
-### Step 3: Verify Pod and UI Readiness
+### Verify Pod Readiness
 
-Verify all pods are READY 1/1 and Running Status
+1. Verify all pods are READY 1/1 and Running Status.  If you performed the default (standalone) install you will only see `vault-0` and `vault-agent-injector` pods.
 
 ```bash
 kubectl get po -n vault
@@ -272,52 +258,73 @@ vault-0                                1/1     Running   0          27m
 vault-1                                1/1     Running   0          27m
 vault-2                                1/1     Running   0          27m
 vault-agent-injector-c94798c8d-22sj8   1/1     Running   0          27m
-
 ```
 
-### Step 4: Verify Raft Peers
+### Raft Install Only - Verify Raft Peers
+
+1. Create a variable for the root_token.
 
 ```
-# Use the <ROOT_TOKEN> from vault-keys.json
+ROOT_TOKEN=$(cat vault-keys.json | jq -r ".root_token")
+```
 
-kubectl exec -it vault-0 -n vault -- env VAULT_TOKEN="<ROOT_TOKEN>" vault operator raft list-peers
+2. List peers in Raft Cluster
+
+```
+kubectl exec -it vault-0 -n vault -- env VAULT_TOKEN=$ROOT_TOKEN vault operator raft list-peers
 
 Node       Address                        State       Voter
 ----       -------                        -----       -----
 vault-0    vault-0.vault-internal:8201    leader      true
 vault-1    vault-1.vault-internal:8201    follower    true
 vault-2    vault-2.vault-internal:8201    follower    true
-
 ```
-### Step 5: Enable Audit Logging (example-values.yaml sets audit storage enabled but you need to enable audit file)
+### Enable Audit Logging (raft-values.yaml sets audit storage enabled but you need to enable audit file)
+
+1. Create a variable for the root_token.
 
 ```bash
-# Use the <ROOT_TOKEN> from vault-keys.json
+ROOT_TOKEN=$(cat vault-keys.json | jq -r ".root_token")
+```
 
-kubectl exec -it vault-0 -n vault -- env VAULT_TOKEN="<ROOT_TOKEN>" vault audit enable file file_path=/vault/audit/vault_audit.log
+2. Enable audit logging and log file path.
+```
+kubectl exec -it vault-0 -n vault -- env VAULT_TOKEN=$ROOT_TOKEN vault audit enable file file_path=/vault/audit/vault_audit.log
+```
 
-Success! Enabled the file audit device at: file/
+3. Verify logging is enabled.
 
-# Verify Logging Enabled
+```bash
  kubectl exec -it vault-0 -n vault -- ls -la /vault/audit/
 
 drwxrwsr-x    3 root     vault         4096 Oct 23 14:22 .
 drwxr-xr-x    1 vault    vault         4096 Oct 22 23:14 ..
 drwxrws---    2 root     vault        16384 Oct 22 23:14 lost+found
 -rw-------    1 vault    vault         1624 Oct 23 14:22 vault_audit.log
-
-# The configuration is automatically replicated to vault-1 and vault-2 and would activate if a node is promoted to leader
 ```
 
-### Step 6: Verify Vault Web UI
+>[!Note]
+>The configuration is automatically replicated to vault-1 and vault-2 and would activate if a node is promoted to leader
+
+### Verify Vault Web UI
+
+1. Get vault-ui service.
 
 ```bash
-curl -vv -I -k https://vault.example.com:8200
+kubectl get svc vault-ui -n vault
+
+NAME                       TYPE           CLUSTER-IP       EXTERNAL-IP      PORT(S)             AGE
+vault-ui                   LoadBalancer   10.98.221.73     192.168.150.19   8200:31087/TCP      10m
+```
+
+2. Curl vault-ui service IP
+
+```bash
+curl -vv -i -k https://192.168.150.19:8200
 ```
 
 You can now log into the Web UI using the `root_token` found in the `vault-keys.json` file.
-https://vault.example.com:8200
-
+https://192.168.150.19:8200
 
 ## Workload Testing
 
@@ -326,79 +333,99 @@ https://vault.example.com:8200
 This section covers enabling the KV V2 engine, creating a sample secret, enabling Kubernetes Auth, and creating an application policy and role. This sets the foundation for testing and is **NOT INTENDED** as a production example.
 
 1. Login to vault-0 with root_token from `vault-keys.json`:
+
 ```bash
-kubectl exec -it vault-0 -n vault -- vault login <ROOT_TOKEN>
+kubectl exec -it vault-0 -n vault -- vault login $ROOT_TOKEN
 ```
 
-2. Enable KV V2 Engine:
+2. Enable KV V2 engine.
+
 ```bash
 kubectl exec -it vault-0 -n vault -- vault secrets enable -path=secret kv-v2
 ```
 
-3. Create a sample secret:
+3. Create a sample secret at path secret/devwebapp/config with a username and password.
+
 ```bash
-kubectl exec -it vault-0 -n vault -- vault kv put secret/config api_key="secret-key-9988" env="production"
+kubectl exec -it vault-0 -n vault -- vault kv put secret/devwebapp/config username="user123" password="itsasecret"
 ```
 
-4. Enable Kubernetes Auth:
+4. Verify the secret was created correctly.
+
+```
+kubectl exec -it vault-0 -n vault -- vault kv get secret/devwebapp/config
+```
+
+5. Enable Kubernetes Authentication.
+
 ```bash
 kubectl exec -it vault-0 -n vault -- vault auth enable kubernetes
 ```
 
-5. Configure Kubernetes Auth:
+5. Configure Kubernetes authentication using the Kubernetes API server as our endpoint.  Other auth methods are described in the [documentation](https://developer.hashicorp.com/vault/api-docs/auth/kubernetes).
+
 ```bash
 kubectl exec -it vault-0 -n vault -- vault write auth/kubernetes/config \
     kubernetes_host="https://kubernetes.default.svc:443"
 ```
 
-6. Create an App Policy:
+6. Create a policy to allow read capability of the secrets.
+
 ```bash
-kubectl exec -it vault-0 -n vault -- vault policy write app-policy - <<EOF
-path "secret/data/config" {
+kubectl exec -i vault-0 -n vault -- vault policy write devwebapp - <<EOF
+path "secret/data/devwebapp/config" {
   capabilities = ["read"]
 }
 EOF
 ```
 
-7. Write the Role:
-```bash
-kubectl exec -it vault-0 -n vault -- vault write auth/kubernetes/role/app-role \
-    bound_service_account_names=vault-test-sa \
-    bound_service_account_namespaces=default \
-    policies=app-policy \
-    ttl=1h
+7. Create a Kubernetes authentication role.
 
-# You can safely ignore the audience warning for testing. For production, consult official Vault documentation.
+```bash
+kubectl exec -it vault-0 -n vault -- vault write auth/kubernetes/role/devwebapp \
+    bound_service_account_names=internal-app \
+    bound_service_account_namespaces=default \
+    policies=devwebapp \
+    ttl=24h
 ```
 
-8. Copy the TLS secret to the `default` namespace. This is required to allow the Vault Agent sidecar to validate the self-signed certificate:
+### Deploy the devwebapp test application
+
+1. Copy the TLS secret to the `default` namespace. This is required to allow the Vault Agent sidecar to validate the self-signed certificate.
+
 ```bash
 kubectl get secret vault-tls-secret -n vault -o json | \
   jq 'del(.metadata.namespace, .metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp)' | \
   kubectl apply -n default -f -
 ```
 
-### Test Vault Agent Injector (Sidecar)
+2. Deploy the test app in the default namespace.
 
-1. Deploy the test app in the default namespace:
 ```bash
-kubectl apply -f vault-agent-test.yaml
+kubectl apply -f 04-devwebapp.yaml
 ```
 
-2. Verify the Pod is running (2/2 containers ready) and the secret was populated:
+3. Verify the Pod is running (2/2 containers ready) and the secret was populated.  If the pod stays in init stage see the troubleshooting section.
+
 ```bash
 kubectl get po
 
 NAME               READY   STATUS    RESTARTS   AGE
 vault-agent-test   2/2     Running   0          30s
-
-# Exec into Pod and validate secret was written
-kubectl exec -it vault-agent-test -n default -c app -- cat /vault/secrets/config.txt
-
-data: map[api_key:secret-key-9988 env:production]
-metadata: map[created_time:2026-10-01T00:57:22.265091976Z custom_metadata:<nil> deletion_time: destroyed:false version:1]
 ```
 
+5. Validate secret was written.
+
+```
+kubectl exec --stdin=true --tty=true devwebapp --container=devwebapp \
+   -- cat /vault/secrets/credentials.txt
+```
+```text
+# Expected output
+
+data: map[password:itsasecret username:user123]
+metadata: map[created_time:2026-12-03T16:30:35.794892731Z custom_metadata:<nil> deletion_time: destroyed:false version:1]
+```
 
 ## Troubleshooting
 
@@ -410,5 +437,52 @@ If you receive a webhook conflict error (e.g., `conflict with "vault-k8s" using 
 kubectl delete mutatingwebhookconfiguration vault-agent-injector-cfg
 helm delete vault -n vault
 helm install vault hashicorp/vault --values helm-values.yaml --namespace vault
+```
+
+**Pod stays in init state or isn't running**
+
+1. Check init pod. This will generally tip you to issue if auth, secret or x509 errors exist
 
 ```
+kubectl logs devwebapp -c vault-agent-init
+```
+
+2. Verify the vault-tls-secret exists in the default namespace (missing cause x509 in sidecar).
+
+```
+kubectl get secret
+NAME               TYPE                DATA   AGE
+vault-tls-secret   kubernetes.io/tls   3      19m
+```
+
+3. Read auth policy.
+
+```
+kubectl exec -i vault-0 -n vault -- vault read auth/kubernetes/role/devwebapp
+```
+
+4. Verify vault secret exists.
+
+```
+kubectl exec -i vault-0 -n vault -- vault kv get secret/devwebapp/config
+```
+
+5. Check devwebapp policy.
+
+```
+kubectl exec -i vault-0 -n vault -- vault policy read devwebapp
+```
+```
+# Expected output;  Make sure path matches annotation in application manifest.
+path "secret/data/devwebapp/config" {
+  capabilities = ["read"]
+}
+```
+
+## Next Steps
+
+You launched Vault in standalone mode with a Helm chart. Learn more about the Vault Helm chart by reading the [documentation](https://developer.hashicorp.com/vault/docs/deploy/kubernetes) or exploring the [project source code](https://github.com/hashicorp/vault-helm).
+
+For more information on Vault in high-availability (HA) mode via the Helm chart, refer to the [high availability documentation](https://developer.hashicorp.com/vault/docs/concepts/ha) or the [Vault Installation to minikube via Helm with Consul tutorial](https://developer.hashicorp.com/vault/tutorials/archive/kubernetes-minikube-consul) for step-by-step instructions.
+
+The pod you deployed used annotations to inject the secret into the file system. Explore how pods can retrieve secrets through the [Vault Injector service via annotations](https://developer.hashicorp.com/vault/tutorials/kubernetes/kubernetes-sidecar), or secrets mounted on [ephemeral volumes](https://developer.hashicorp.com/vault/tutorials/kubernetes-introduction/kubernetes-secret-store-driver).
