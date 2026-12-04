@@ -42,8 +42,7 @@ kubectl apply -f 01-example-vks-cluster.yaml
 
 ### Create Vault Namespace
 
-1. Create the namespace for the vault install.  Includes required L
-label for the default pod security admission (PSA) which is enabled by default.
+1. Create the namespace for the vault install.  Includes required label for the default pod security admission (PSA) which is enabled by default.
 
 ```bash
 kubectl apply -f 02-vault-namespace.yaml
@@ -82,7 +81,6 @@ helm install vault hashicorp/vault --namespace vault \
  --set='ui.enabled=true' \
  --set='ui.serviceType=LoadBalancer'
 ```
-The Vault pod and Vault Agent Injector pod are deployed in the vault namespace.
 
 2. Get pods in the `vault` namespace.
 
@@ -121,7 +119,7 @@ command terminated with exit code 2
 
 #### Option 2 - Raft (HA) Example
 
-An example RAFT (HA) values file `raft-values.yaml` with appropriate hardening and configuration is provided. Consult the Vault documentation for specific configuration options.  
+An example RAFT (HA) values file `raft-values.yaml` with appropriate hardening and configuration is provided. Consult the [Vault HA documentation](https://developer.hashicorp.com/vault/docs/concepts/ha) for specific configuration options.  
 
 >[!Note]
 >Based on the output of the `helm search` command, update your `raft-values.yaml` with the correct app version to match the chart version you are installiing.  We are using chart 0.35.0 which correlates to version 2.2.2.
@@ -190,7 +188,6 @@ command terminated with exit code 2
 1. Use Vault CLI to Initialize Vault.
 
 ```bash
-# We need to supply the certificate since we used a self-signed cert
 kubectl exec -i vault-0 -n vault -- vault operator init -key-shares=1 -key-threshold=1 -format=json > vault-keys.json
 ```
 
@@ -202,7 +199,7 @@ kubectl exec -i vault-0 -n vault -- vault operator init -key-shares=1 -key-thres
 
 ### Unseal Raft Nodes
 
-1. You must unseal each node in the Vault cluster using 1 `unseal_keys_64 keys` from the vault-keys.json file.  Use the Vault CLI to Unseal all Vault Pods.
+1. You must unseal each node in the Vault cluster using 1 `unseal_keys_b64` key from the vault-keys.json file.  Use the Vault CLI to Unseal all Vault Pods.
 
 #### Vault-0 (Active Leader)
 
@@ -409,7 +406,7 @@ kubectl get secret vault-tls-secret -n vault -o json | \
 kubectl apply -f 04-devwebapp.yaml
 ```
 
-3. Verify the Pod is running (2/2 containers ready) and the secret was populated.  If the pod stays in init stage see the troubleshooting section.
+3. Verify the Pod is running (2/2 containers ready) and the secret was populated.  If the pod stays in init stage reference the troubleshooting section.
 
 ```bash
 kubectl get po
